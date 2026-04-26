@@ -105,10 +105,18 @@ That should print your Neovim config directory. If it's missing, set
 Add to `~/.config/hypr/bindings.conf`:
 
 ```conf
-bindd = SUPER SHIFT, K, Show Neovim keybindings, exec, nvim-menu-keybindings
+bindd = SUPER SHIFT, K, Show Neovim keybindings, exec, $HOME/.local/bin/nvim-menu-keybindings
 ```
 
-Hyprland auto-reloads on save. Confirm the binding is registered:
+**Why the absolute path?** Hyprland's `exec` dispatcher inherits the PATH that
+was set when the compositor was started by uwsm/systemd, which on Omarchy does
+*not* include `~/.local/bin`. A bare `nvim-menu-keybindings` will resolve fine
+in your shell but silently fail when fired from a keybinding. The
+`$HOME/.local/bin/...` form sidesteps PATH entirely and is portable across
+machines.
+
+Hyprland auto-reloads on save. Confirm the binding is registered (and that
+`arg` is the full path):
 
 ```bash
 hyprctl -j binds | jq -r '.[] | select(.description == "Show Neovim keybindings")'
@@ -159,5 +167,7 @@ rm -rf ~/.local/share/nvim-menu-keybindings
 - **`--leader` shows literal space** — set `vim.g.mapleader` in your
   config before any plugins load. The script reads `vim.g.mapleader` to
   rewrite the prefix to `<leader>`.
-- **Binding doesn't trigger in Hyprland** — run `hyprctl reload` and check
-  for conflicts: `hyprctl -j binds | jq '.[] | select(.modmask == 65 and .key == "K")'`.
+- **Binding doesn't trigger in Hyprland** — most often this is the PATH
+  issue described in the Hyprland section above: use the `$HOME/.local/bin/...`
+  form in your `bindd` line. Otherwise run `hyprctl reload` and check for
+  conflicts: `hyprctl -j binds | jq '.[] | select(.modmask == 65 and .key == "K")'`.
