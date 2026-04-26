@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# nvim-menu-keybindings
+#
+# Show your Neovim keybindings in a fuzzy-search overlay, mirroring the
+# Omarchy `omarchy-menu-keybindings` (Super+K) experience but for Neovim.
+#
+# Source of truth: a headless `nvim` that loads your real config, force-loads
+# every lazy.nvim plugin (best effort), and dumps `vim.api.nvim_get_keymap`
+# for the common modes. That means the list reflects what your editor will
+# actually use - including LazyVim plugin keys with descriptions.
+#
+# Usage:
+#   nvim-menu-keybindings           # show fuzzy overlay (walker / fuzzel / wofi / rofi / fzf)
+#   nvim-menu-keybindings --print   # write formatted bindings to stdout
+#   nvim-menu-keybindings --raw     # write raw "[mode]<TAB>lhs<TAB>desc" to stdout
+#
+# Portability: this script only needs `nvim`, `awk`, `sort`, plus one of the
+# launchers above. Drop it in ~/.local/bin on any machine and (optionally)
+# bind it in your window manager. A Hyprland binding example:
+#   bindd = SUPER SHIFT, K, Show Neovim keybindings, exec, nvim-menu-keybindings
+
+set -o pipefail
+
+PROMPT='Neovim keys'
+WIDTH=900
+
+# ---------------------------------------------------------------------------
+# Collect keymaps from a headless Neovim
+# ---------------------------------------------------------------------------
+dump_nvim_keymaps() {
+  # `nvim -l` disables plugins, so use `-c luafile` instead. That path runs
+  # init.lua first, which is essential for LazyVim/lazy.nvim users.
+  local tmp
+  tmp=$(mktemp --suffix=.lua) || return 1
+  trap 'rm -f "$tmp"' RETURN
+
+  cat >"$tmp" <<'LUA'
+-- Best-effort: force-load every lazy.nvim plugin so their keymaps register.
+local ok_lazy, lazy = pcall(require, "lazy")
+if ok_lazy then
+  pcall(function()
+    local names = {}
+    for _, p in ipairs(lazy.plugins() or {}) do
+      table.insert(names, p.name)
+    end
+    if #names > 0 then
+      lazy.load({ plugins = names, wait = true })
+    end
+  end)
+end
+
+local modes = { "n", "i", "v", "x", "s", "o", "t", "c" }
+local seen = {}
+
+-- Resolve a leading <leader>/<localleader> so the menu reads naturally.
+local function pretty_lhs(lhs)
+  local leader = vim.g.mapleader
+  local localleader = vim.g.maplocalleader
+  if leader and leader ~= "" then
+    if lhs:sub(1, #leader) == leader then
+      lhs = "<leader>" .. lhs:sub(#leader + 1)
+    end
+  end
+  if localleader and localleader ~= "" then
+    if lhs:sub(1, #localleader) == localleader then
+      lhs = "<localleader>" .. lhs:sub(#localleader + 1)
+    end
+  end
+  return lhs
+end
+
+local out = io.stdout
+for _, mode in ipairs(modes) do
+  local ok, maps = pcall(vim.api.nvim_get_keymap, mode)
+  if ok and maps then
+    for _, m in ipairs(maps) do
+      local lhs = pretty_lhs(m.lhs or "")
+      local desc = m.desc
+      if not desc or desc == "" then desc = m.rhs end
+      if not desc or desc == "" then desc = "(no description)" end
+      desc = desc:gsub("[\r\n\t]", " "):gsub("%s+", " ")
+
+      local key = mode .. "\t" .. lhs
+      if not seen[key] then
+        seen[key] = true
+        out:write(string.format("%s\t%s\t%s\n", mode, lhs, desc))
+      end
+    end
+  end
+end
+out:flush()
+LUA
+
+  nvim --headless -n \
+    -c "luafile $tmp" \
+    -c "qa!" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# Format "[mode] lhs<TAB>desc" lines into "  [n] LHS                 → desc"
+# ---------------------------------------------------------------------------
+format_lines() {
+  awk -F'\t' '
+    {
+      mode = $1; lhs = $2; desc = $3
+      combo = "[" mode "] " lhs
+      printf "%-35s → %s\n", combo, desc
+    }
+  ' | sort -u
+}
+
+# ---------------------------------------------------------------------------
+# Pick a launcher
+# ---------------------------------------------------------------------------
+launcher_height() {
+  if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    local h
+    h=$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.focused == true) | .height' 2>/dev/null)
+    if [[ -n $h && $h != "null" ]]; then
+      echo $((h * 40 / 100))
+      return
+    fi
+  fi
+  echo 600
+}
+
+run_launcher() {
+  local input height
+  input=$(cat)
+  height=$(launcher_height)
+
+  if command -v walker >/dev/null 2>&1; then
+    printf '%s\n' "$input" | walker --dmenu -p "$PROMPT" --width "$WIDTH" --height "$height"
+  elif command -v fuzzel >/dev/null 2>&1; then
+    printf '%s\n' "$input" | fuzzel --dmenu --prompt "$PROMPT> " --width 80
+  elif command -v wofi >/dev/null 2>&1; then
+    printf '%s\n' "$input" | wofi --dmenu --prompt "$PROMPT" --width "$WIDTH" --height "$height"
+  elif command -v rofi >/dev/null 2>&1; then
+    printf '%s\n' "$input" | rofi -dmenu -p "$PROMPT"
+  elif command -v fzf >/dev/null 2>&1; then
+    printf '%s\n' "$input" | fzf --prompt "$PROMPT> "
+  else
+    echo "nvim-menu-keybindings: no launcher found (walker/fuzzel/wofi/rofi/fzf)" >&2
+    printf '%s\n' "$input"
+    return 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+case "${1:-}" in
+  --raw)
+    dump_nvim_keymaps
+    ;;
+  --print|-p)
+    dump_nvim_keymaps | format_lines
+    ;;
+  -h|--help)
+    sed -n '2,20p' "$0"
+    ;;
+  *)
+    dump_nvim_keymaps | format_lines | run_launcher >/dev/null
+    ;;
+esac
